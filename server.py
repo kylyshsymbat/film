@@ -9,6 +9,11 @@ import re
 import secrets
 import sqlite3
 import time
+import csv
+import io
+import os
+import urllib.request
+import zipfile
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from http.cookies import SimpleCookie
@@ -25,6 +30,18 @@ DB_PATH = ROOT / "user_taste.sqlite3"
 HOST, PORT = "127.0.0.1", 8000
 SESSION_SECONDS = 14 * 24 * 60 * 60
 PASSWORD_ITERATIONS = 350_000
+MOVIELENS_URL = "https://files.grouplens.org/datasets/movielens/ml-latest-small.zip"
+MOVIELENS_CACHE = ROOT / "movielens-small.zip"
+
+GENRE_NAMES = {
+    "Action": "Боевик", "Adventure": "Приключения", "Animation": "Анимация",
+    "Children": "Семейный", "Comedy": "Комедия", "Crime": "Криминал",
+    "Documentary": "Документальный", "Drama": "Драма", "Fantasy": "Фэнтези",
+    "Film-Noir": "Нуар", "Horror": "Ужасы", "Musical": "Мюзикл",
+    "Mystery": "Детектив", "Romance": "Романтика", "Sci-Fi": "Фантастика",
+    "Science Fiction": "Фантастика",
+    "Thriller": "Триллер", "War": "Военный", "Western": "Вестерн",
+}
 
 
 @contextmanager
@@ -72,7 +89,9 @@ def init_db() -> None:
                 rating REAL NOT NULL,
                 description TEXT NOT NULL DEFAULT '',
                 tagline TEXT NOT NULL DEFAULT '',
-                popularity REAL NOT NULL DEFAULT 0
+                popularity REAL NOT NULL DEFAULT 0,
+                tmdb_id INTEGER,
+                poster_path TEXT NOT NULL DEFAULT ''
             );
             CREATE TABLE IF NOT EXISTS feedback (
                 user_key TEXT NOT NULL,
@@ -110,6 +129,92 @@ def init_db() -> None:
             CREATE INDEX IF NOT EXISTS sessions_expiry_idx ON sessions(expires_at);
             """
         )
+        columns = {row[1] for row in db.execute("PRAGMA table_info(movies)")}
+        if "tmdb_id" not in columns:
+            db.execute("ALTER TABLE movies ADD COLUMN tmdb_id INTEGER")
+        if "poster_path" not in columns:
+            db.execute("ALTER TABLE movies ADD COLUMN poster_path TEXT NOT NULL DEFAULT ''")
+
+
+def import_movielens() -> int:
+    """Import MovieLens Small ratings and ids into the local catalog once."""
+    try:
+        if MOVIELENS_CACHE.exists():
+            archive_bytes = MOVIELENS_CACHE.read_bytes()
+        else:
+            request = urllib.request.Request(MOVIELENS_URL, headers={"User-Agent": "FilmRecommender/1.0"})
+            with urllib.request.urlopen(request, timeout=25) as response:
+                archive_bytes = response.read()
+            MOVIELENS_CACHE.write_bytes(archive_bytes)
+        with zipfile.ZipFile(io.BytesIO(archive_bytes)) as archive:
+            names = archive.namelist()
+            prefix = next(name.rsplit("/", 1)[0] for name in names if name.endswith("/movies.csv"))
+            movies_rows = csv.DictReader(io.TextIOWrapper(archive.open(f"{prefix}/movies.csv"), encoding="utf-8"))
+            links_rows = csv.DictReader(io.TextIOWrapper(archive.open(f"{prefix}/links.csv"), encoding="utf-8"))
+            ratings_rows = csv.DictReader(io.TextIOWrapper(archive.open(f"{prefix}/ratings.csv"), encoding="utf-8"))
+            links = {row["movieId"]: int(row["tmdbId"]) for row in links_rows if row.get("tmdbId", "").isdigit()}
+            stats: dict[str, list[float]] = {}
+            for row in ratings_rows:
+                values = stats.setdefault(row["movieId"], [0.0, 0.0])
+                values[0] += float(row["rating"])
+                values[1] += 1
+            records = []
+            for row in movies_rows:
+                movie_id = row["movieId"]
+                if movie_id not in stats:
+                    continue
+                title = row["title"].strip()
+                year_match = re.search(r"\((\d{4})\)\s*$", title)
+                year = int(year_match.group(1)) if year_match else 0
+                if year_match:
+                    title = title[:year_match.start()].strip()
+                genres = [GENRE_NAMES[g] for g in row["genres"].split("|") if g in GENRE_NAMES]
+                total, count = stats[movie_id]
+                records.append((title, year, json.dumps(genres, ensure_ascii=False), (total / count) * 2,
+                                "", "MovieLens", count, links.get(movie_id), ""))
+            with database() as db:
+                db.executemany(
+                    """INSERT OR IGNORE INTO movies(title,year,genres,rating,description,tagline,popularity,tmdb_id,poster_path)
+                       VALUES(?,?,?,?,?,?,?,?,?)""", records)
+            return len(records)
+    except (OSError, ValueError, KeyError, zipfile.BadZipFile, urllib.error.URLError) as error:
+        print(f"MovieLens import unavailable: {error}")
+        return 0
+
+
+def enrich_tmdb(limit: int = 100) -> int:
+    """Enrich MovieLens-linked films with TMDB metadata when a server token is configured."""
+    token = os.environ.get("TMDB_API_READ_ACCESS_TOKEN", "").strip()
+    if not token:
+        return 0
+    updated = 0
+    with database() as db:
+        rows = db.execute(
+            "SELECT tmdb_id FROM movies WHERE tmdb_id IS NOT NULL AND poster_path='' ORDER BY popularity DESC LIMIT ?",
+            (limit,),
+        ).fetchall()
+    for row in rows:
+        request = urllib.request.Request(
+            f"https://api.themoviedb.org/3/movie/{row['tmdb_id']}?language=ru-RU",
+            headers={"Authorization": f"Bearer {token}", "Accept": "application/json"},
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=8) as response:
+                movie = json.loads(response.read().decode("utf-8"))
+        except (OSError, ValueError, urllib.error.URLError):
+            continue
+        genres = [GENRE_NAMES.get(item.get("name"), item.get("name", "")) for item in movie.get("genres", [])]
+        genres = [genre for genre in genres if genre]
+        with database() as db:
+            db.execute(
+                """UPDATE movies SET year=?,genres=?,description=?,poster_path=?
+                   WHERE tmdb_id=?""",
+                (int((movie.get("release_date") or "0000")[:4] or 0),
+                 json.dumps(genres, ensure_ascii=False), movie.get("overview") or "",
+                 movie.get("poster_path") or "", row["tmdb_id"]),
+            )
+        updated += 1
+    return updated
 
 
 def user_key(value: object) -> str:
@@ -178,6 +283,9 @@ def catalog_movie(row: sqlite3.Row) -> dict:
         "r": row["rating"],
         "d": row["description"],
         "tag": row["tagline"],
+        "popularity": row["popularity"],
+        "tmdbId": row["tmdb_id"],
+        "posterPath": row["poster_path"],
     }
 
 
@@ -327,6 +435,13 @@ class Handler(SimpleHTTPRequestHandler):
             with database() as db:
                 count = db.execute("SELECT COUNT(*) FROM movies").fetchone()[0]
             self.send_json(200, {"ok": True, "movies": count})
+            return
+        if path == "/api/catalog":
+            with database() as db:
+                rows = db.execute(
+                    "SELECT * FROM movies ORDER BY popularity DESC, rating DESC LIMIT 500"
+                ).fetchall()
+            self.send_json(200, {"ok": True, "movies": [catalog_movie(row) for row in rows]})
             return
         if path == "/":
             self.path = "/index.html"
@@ -503,6 +618,12 @@ class Handler(SimpleHTTPRequestHandler):
 
 if __name__ == "__main__":
     init_db()
+    imported = import_movielens()
+    if imported:
+        print(f"MovieLens: imported {imported} movies")
+    enriched = enrich_tmdb()
+    if enriched:
+        print(f"TMDB: enriched {enriched} movies")
     server = ThreadingHTTPServer((HOST, PORT), Handler)
     print(f"Film recommender запущен: http://{HOST}:{PORT}")
     print(f"SQLite база: {DB_PATH}")
