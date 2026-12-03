@@ -423,8 +423,10 @@ class Handler(SimpleHTTPRequestHandler):
                 display_name = str(data.get("username") or "").strip()
                 username = display_name.casefold()
                 password = str(data.get("password") or "")
-                if not re.fullmatch(r"[\w.-]{3,32}", display_name, flags=re.UNICODE):
-                    raise ValueError("Логин: от 3 до 32 букв, цифр, точек или дефисов")
+                valid_login = re.fullmatch(r"[\w.-]{3,32}", display_name, flags=re.UNICODE)
+                valid_email = re.fullmatch(r"[\w.+-]{1,64}@[\w.-]+\.[A-Za-z]{2,}", display_name, flags=re.UNICODE)
+                if not (valid_login or valid_email):
+                    raise ValueError("Укажите логин (3–32 символа) или корректный email")
                 if len(password) < 8 or len(password) > 128:
                     raise ValueError("Пароль должен содержать от 8 до 128 символов")
                 salt = secrets.token_hex(16)
