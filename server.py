@@ -7,7 +7,9 @@ import hmac
 import json
 import re
 import secrets
+import sqlite3
 import time
+import threading
 import csv
 import io
 import os
@@ -19,16 +21,21 @@ from http.cookies import SimpleCookie
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlparse
-import psycopg
-from psycopg.rows import dict_row
+try:
+    import psycopg
+    from psycopg.rows import dict_row
+except ImportError:
+    psycopg = None
+    dict_row = None
 
 from sklearn.feature_extraction.text import TfidfVectorizer
 from sklearn.metrics.pairwise import cosine_similarity
 
 
 ROOT = Path(__file__).resolve().parent
+DB_PATH = Path(os.environ.get("FILM_DATABASE_PATH", ROOT / "user_taste.sqlite3"))
 SUPABASE_DB_URL = os.environ.get("SUPABASE_DB_URL", "").strip()
-HOST, PORT = "127.0.0.1", 8000
+HOST, PORT = "127.0.0.1", int(os.environ.get("FILM_SERVER_PORT", "8000"))
 SESSION_SECONDS = 14 * 24 * 60 * 60
 PASSWORD_ITERATIONS = 350_000
 MOVIELENS_URL = "https://files.grouplens.org/datasets/movielens/ml-latest-small.zip"
@@ -48,7 +55,20 @@ GENRE_NAMES = {
 @contextmanager
 def database():
     if not SUPABASE_DB_URL:
-        raise RuntimeError("Задайте SUPABASE_DB_URL и SUPABASE_DB_PASSWORD в переменных окружения")
+        connection = sqlite3.connect(DB_PATH, timeout=15)
+        connection.row_factory = sqlite3.Row
+        connection.execute("PRAGMA foreign_keys=ON")
+        try:
+            yield connection
+            connection.commit()
+        except Exception:
+            connection.rollback()
+            raise
+        finally:
+            connection.close()
+        return
+    if psycopg is None:
+        raise RuntimeError("Для Supabase установите psycopg[binary] из server-requirements.txt")
     password = os.environ.get("SUPABASE_DB_PASSWORD", "")
     connection_string = psycopg.conninfo.make_conninfo(SUPABASE_DB_URL, password=password) if password else SUPABASE_DB_URL
     with psycopg.connect(connection_string, row_factory=dict_row, connect_timeout=10) as connection:
@@ -94,11 +114,55 @@ MOOD_GENRES = {
 
 
 def init_db() -> None:
+    if not SUPABASE_DB_URL:
+        with database() as db:
+            db.executescript(
+                """
+                CREATE TABLE IF NOT EXISTS movies (
+                    title TEXT PRIMARY KEY, year INTEGER NOT NULL, genres TEXT NOT NULL,
+                    rating REAL NOT NULL, description TEXT NOT NULL DEFAULT '',
+                    tagline TEXT NOT NULL DEFAULT '', popularity REAL NOT NULL DEFAULT 0,
+                    tmdb_id INTEGER, poster_path TEXT NOT NULL DEFAULT ''
+                );
+                CREATE TABLE IF NOT EXISTS feedback (
+                    user_key TEXT NOT NULL, movie_title TEXT NOT NULL, signal REAL NOT NULL,
+                    action TEXT NOT NULL, updated_at TEXT NOT NULL,
+                    PRIMARY KEY (user_key, movie_title)
+                );
+                CREATE TABLE IF NOT EXISTS feedback_history (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT, user_key TEXT NOT NULL,
+                    movie_title TEXT NOT NULL, signal REAL NOT NULL,
+                    action TEXT NOT NULL, created_at TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS users (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT, username TEXT NOT NULL UNIQUE,
+                    display_name TEXT NOT NULL, password_salt TEXT NOT NULL,
+                    password_hash TEXT NOT NULL, age INTEGER NOT NULL DEFAULT 18,
+                    mood TEXT NOT NULL DEFAULT '', genres TEXT NOT NULL DEFAULT '[]',
+                    created_at TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS sessions (
+                    token_hash TEXT PRIMARY KEY,
+                    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                    expires_at INTEGER NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS feedback_user_idx ON feedback(user_key);
+                CREATE INDEX IF NOT EXISTS sessions_expiry_idx ON sessions(expires_at);
+                """
+            )
+            columns = {row[1] for row in db.execute("PRAGMA table_info(movies)")}
+            if "tmdb_id" not in columns:
+                db.execute("ALTER TABLE movies ADD COLUMN tmdb_id INTEGER")
+            if "poster_path" not in columns:
+                db.execute("ALTER TABLE movies ADD COLUMN poster_path TEXT NOT NULL DEFAULT ''")
+        return
     try:
         with database() as db:
             db.execute("SELECT 1 FROM movies LIMIT 1")
-    except psycopg.errors.UndefinedTable as error:
-        raise RuntimeError("Сначала выполните supabase_schema.sql в SQL Editor проекта Supabase") from error
+    except Exception as error:
+        if psycopg and isinstance(error, psycopg.errors.UndefinedTable):
+            raise RuntimeError("Сначала выполните supabase_schema.sql в SQL Editor проекта Supabase") from error
+        raise
 
 
 def import_movielens() -> int:
@@ -588,15 +652,18 @@ class Handler(SimpleHTTPRequestHandler):
 
 if __name__ == "__main__":
     init_db()
-    imported = import_movielens()
-    if imported:
-        print(f"MovieLens: imported {imported} movies")
-    enriched = enrich_tmdb()
-    if enriched:
-        print(f"TMDB: enriched {enriched} movies")
+    def refresh_movie_catalog():
+        imported = import_movielens()
+        if imported:
+            print(f"MovieLens: imported {imported} movies")
+        enriched = enrich_tmdb()
+        if enriched:
+            print(f"TMDB: enriched {enriched} movies")
+
     server = ThreadingHTTPServer((HOST, PORT), Handler)
+    threading.Thread(target=refresh_movie_catalog, daemon=True).start()
     print(f"Film recommender запущен: http://{HOST}:{PORT}")
-    print("Supabase Postgres connection active")
+    print(f"SQLite база: {DB_PATH}" if not SUPABASE_DB_URL else "Supabase Postgres connection active")
     try:
         server.serve_forever()
     except KeyboardInterrupt:
