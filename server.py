@@ -16,6 +16,7 @@ import os
 import urllib.request
 import zipfile
 from contextlib import contextmanager
+from functools import lru_cache
 from datetime import datetime, timezone
 from http.cookies import SimpleCookie
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
@@ -92,7 +93,8 @@ class PgCompat:
         if statement.lstrip().upper().startswith("INSERT OR IGNORE INTO"):
             statement = re.sub(r"INSERT\s+OR\s+IGNORE\s+INTO", "INSERT INTO", statement, count=1, flags=re.I)
             statement = statement.rstrip().rstrip(";") + " ON CONFLICT DO NOTHING"
-        return self.connection.executemany(statement, params)
+        with self.connection.cursor() as cursor:
+            cursor.executemany(statement, params)
 
 MOOD_GENRES = {
     "Хочу расслабиться": ["Романтика", "Комедия", "Анимация", "Семейный"],
@@ -336,6 +338,19 @@ def save_feedback(db, key: str, title: str, signal: float, action: str, history:
         )
 
 
+@lru_cache(maxsize=2)
+def catalog_features(documents):
+    vectorizer = TfidfVectorizer(
+        lowercase=True,
+        ngram_range=(1, 2),
+        max_features=30000,
+        token_pattern=r"(?u)\b\w+\b",
+        sublinear_tf=True,
+    )
+    matrix = vectorizer.fit_transform(documents)
+    return vectorizer, matrix
+
+
 def recommend(user: str, genres: list[str], mood: str, limit: int = 12) -> list[dict]:
     with database() as db:
         rows = db.execute("SELECT * FROM movies").fetchall()
@@ -351,14 +366,7 @@ def recommend(user: str, genres: list[str], mood: str, limit: int = 12) -> list[
         " ".join([film["t"], " ".join(film["g"]), film["tag"], film["d"]])
         for film in films
     ]
-    vectorizer = TfidfVectorizer(
-        lowercase=True,
-        ngram_range=(1, 2),
-        max_features=30000,
-        token_pattern=r"(?u)\b\w+\b",
-        sublinear_tf=True,
-    )
-    matrix = vectorizer.fit_transform(documents)
+    vectorizer, matrix = catalog_features(tuple(documents))
     profile_vector = None
 
     if genres or mood:

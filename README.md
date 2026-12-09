@@ -1,3 +1,11 @@
+# Unified launch: Next.js + FastAPI
+
+Install: `npm install` and `python -m pip install -r server-requirements.txt`.
+Run: `npm run dev`. Open http://localhost:3000. Next.js proxies /api to FastAPI on port 8001, keeping cookies on the same origin.
+Production: `npm run build`, then `npm start`.
+Supabase uses existing SUPABASE_DB_URL and SUPABASE_DB_PASSWORD environment variables. Without them, existing local SQLite data is used.
+The current interface is served through Next.js route handlers; React component migration is not yet implemented. Streamlit app.py is an independent prototype and is not required for this launch.
+
 # 🎬 Что посмотреть? — система рекомендаций фильмов
 
 Учебный проект команды из трёх человек. Сайт помогает выбрать фильм под настроение, любимые жанры или похожесть на фильмы, которые уже понравились.

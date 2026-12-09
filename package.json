@@ -1,0 +1,14 @@
+{
+  "name": "filmora",
+  "private": true,
+  "scripts": {
+    "dev": "node scripts/dev.mjs",
+    "build": "next build web",
+    "start": "node scripts/dev.mjs --production"
+  },
+  "dependencies": {
+    "next": "^16.5.1",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0"
+  }
+}
