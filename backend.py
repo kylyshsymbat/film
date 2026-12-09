@@ -6,6 +6,20 @@ from fastapi import FastAPI, Request
 from fastapi.responses import Response, JSONResponse
 from starlette.concurrency import run_in_threadpool
 import server
+from pathlib import Path
+from functools import lru_cache
+import joblib
+from pydantic import BaseModel, Field
+from evaluate_models import regression_features
+
+class RatingInput(BaseModel):
+    genres: list[str] = Field(min_length=1, max_length=20)
+    mean_rating: float = Field(default=3., ge=.5, le=5)
+    history_count: int = Field(default=0, ge=0, le=100000)
+
+@lru_cache(maxsize=1)
+def load_rating_models(modified):
+    return joblib.load(Path(__file__).with_name('rating_models.joblib'))
 
 class ApiHandler(server.Handler):
     def __init__(self, path, headers, body):
@@ -23,6 +37,18 @@ async def lifespan(app):
     server.init_db()
     yield
 app=FastAPI(title='Filmora ML API',lifespan=lifespan)
+
+@app.post('/api/model-predict')
+def model_predict(data: RatingInput):
+    artifact=Path(__file__).with_name('rating_models.joblib')
+    if not artifact.exists():
+        return JSONResponse({'error':'Модели ещё не обучены. Запустите python evaluate_models.py.'},status_code=503)
+    bundle=load_rating_models(artifact.stat().st_mtime_ns)
+    if any(g not in bundle['genres'] for g in data.genres):
+        return JSONResponse({'error':'Выберите жанры MovieLens из списка.'},status_code=422)
+    mean=data.mean_rating if data.history_count else 3.
+    features=regression_features(data.genres,mean,data.history_count,bundle['genres'])
+    return {'predictions':{name:round(float(model.predict([features])[0]),3) for name,model in bundle['models'].items()}}
 GET_PATHS={'me','health','catalog'}
 POST_PATHS={'register','login','logout','profile','catalog','feedback','recommendations'}
 @app.api_route('/api/{endpoint}',methods=['GET','POST'])

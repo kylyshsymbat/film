@@ -8,3 +8,5 @@ node_modules/
 __pycache__/
 .env
 *.log
+rating_models.joblib
+rating_models.tmp

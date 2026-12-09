@@ -1,0 +1,107 @@
+{
+  "dataset": "ml-latest-small",
+  "movies": 9742,
+  "ratings": 100836,
+  "users": 610,
+  "evaluated_users": 590,
+  "split": "Последние 20% оценок каждого пользователя — test; первые 80% — train",
+  "positive_threshold": 4,
+  "k": 10,
+  "results": [
+    {
+      "model": "Жанровое сходство",
+      "precision_at_10": 0.0077966101694915265,
+      "recall_at_10": 0.00922737988960316
+    },
+    {
+      "model": "TF-IDF по жанрам",
+      "precision_at_10": 0.0077966101694915265,
+      "recall_at_10": 0.00922374364152949
+    }
+  ],
+  "regression": {
+    "target": "rating (0.5–5)",
+    "train_ratings": 80419,
+    "test_ratings": 20417,
+    "features": [
+      "(no genres listed)",
+      "Action",
+      "Adventure",
+      "Animation",
+      "Children",
+      "Comedy",
+      "Crime",
+      "Documentary",
+      "Drama",
+      "Fantasy",
+      "Film-Noir",
+      "Horror",
+      "IMAX",
+      "Musical",
+      "Mystery",
+      "Romance",
+      "Sci-Fi",
+      "Thriller",
+      "War",
+      "Western",
+      "prior_user_mean",
+      "log1p_prior_rating_count"
+    ],
+    "results": [
+      {
+        "model": "User mean baseline",
+        "mae": 0.7495145621416897,
+        "rmse": 0.9661345958323548,
+        "parameters": {}
+      },
+      {
+        "model": "Decision Tree",
+        "mae": 0.7435928263977898,
+        "rmse": 0.9570937712089297,
+        "parameters": {
+          "ccp_alpha": 0.0,
+          "criterion": "squared_error",
+          "max_depth": 10,
+          "max_features": null,
+          "max_leaf_nodes": null,
+          "min_impurity_decrease": 0.0,
+          "min_samples_leaf": 30,
+          "min_samples_split": 2,
+          "min_weight_fraction_leaf": 0.0,
+          "monotonic_cst": null,
+          "random_state": 42,
+          "splitter": "best"
+        }
+      },
+      {
+        "model": "Random Forest",
+        "mae": 0.7385690425880285,
+        "rmse": 0.9495366500430986,
+        "parameters": {
+          "bootstrap": true,
+          "ccp_alpha": 0.0,
+          "criterion": "squared_error",
+          "max_depth": 12,
+          "max_features": 1.0,
+          "max_leaf_nodes": null,
+          "max_samples": null,
+          "min_impurity_decrease": 0.0,
+          "min_samples_leaf": 20,
+          "min_samples_split": 2,
+          "min_weight_fraction_leaf": 0.0,
+          "monotonic_cst": null,
+          "n_estimators": 80,
+          "n_jobs": 2,
+          "oob_score": false,
+          "random_state": 42,
+          "verbose": 0,
+          "warm_start": false
+        }
+      }
+    ],
+    "trained_at": "2026-12-09T15:04:46.463558+00:00"
+  },
+  "source_url": "https://files.grouplens.org/datasets/movielens/ml-latest-small.zip",
+  "archive_sha256": "696d65a3dfceac7c45750ad32df2c259311949efec81f0f144fdfb91ebc9e436",
+  "sklearn_version": "1.9.1"
+}
