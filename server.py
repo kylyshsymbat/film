@@ -22,6 +22,9 @@ from http.cookies import SimpleCookie
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlparse
+
+POSTER_PATHS_FILE = Path(__file__).resolve().with_name("poster_paths.json")
+POSTER_PATHS = json.loads(POSTER_PATHS_FILE.read_text(encoding="utf-8")) if POSTER_PATHS_FILE.exists() else {}
 try:
     import psycopg
     from psycopg.rows import dict_row
@@ -319,7 +322,7 @@ def catalog_movie(row: dict) -> dict:
         "tag": row["tagline"],
         "popularity": row["popularity"],
         "tmdbId": row["tmdb_id"],
-        "posterPath": row["poster_path"],
+        "posterPath": row["poster_path"] or POSTER_PATHS.get(row["title"], ""),
     }
 
 
@@ -396,8 +399,12 @@ def recommend(user: str, genres: list[str], mood: str, limit: int = 12) -> list[
             continue
         popularity = max(float(rows[index]["popularity"]), 0.0)
         rating_bonus = min(max(float(film["r"]), 0.0), 10.0) / 100.0
-        score = float(scores[index]) + rating_bonus + min(popularity / 100000.0, 0.02)
+        similarity = float(scores[index])
+        popularity_bonus = min(popularity / 100000.0, 0.02)
+        score = similarity + rating_bonus + popularity_bonus
         film["score"] = round(score, 4)
+        film["scoreBreakdown"] = {"similarity": round(similarity, 4), "rating": round(rating_bonus, 4), "popularity": round(popularity_bonus, 4)}
+        film["matchingGenres"] = [genre for genre in film["g"] if genre in set(genres) | set(MOOD_GENRES.get(mood, []))]
         candidates.append(film)
     candidates.sort(key=lambda film: (film["score"], film["r"]), reverse=True)
     return candidates[: max(1, min(limit, 30))]

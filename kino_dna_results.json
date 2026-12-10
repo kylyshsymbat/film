@@ -1,0 +1,22 @@
+{
+  "dataset": "MovieLens Latest Small",
+  "train_ratings": 80419,
+  "test_ratings": 20417,
+  "features": 25,
+  "method": "chronological 80/20 per user; features for each train rating use earlier train ratings only",
+  "comparison": {
+    "users": 150,
+    "candidate_pool": "only held-out rated films per user",
+    "baseline_top_10": {
+      "precision_at_10": 0.6086666666666667,
+      "recall_at_10": 0.4903268036279178,
+      "genre_coverage": 0.44596491228070173
+    },
+    "kino_dna": {
+      "precision_at_10": 0.604,
+      "recall_at_10": 0.4923535341250941,
+      "genre_coverage": 0.4592982456140351
+    }
+  },
+  "limitation": "Ranking candidates are held-out rated movies only; unobserved preferences are unknown."
+}

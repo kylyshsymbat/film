@@ -10,3 +10,5 @@ __pycache__/
 *.log
 rating_models.joblib
 rating_models.tmp
+kino_dna_model.joblib
+kino_dna_model.tmp
